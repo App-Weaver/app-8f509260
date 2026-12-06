@@ -2,15 +2,17 @@ import "server-only";
 import { ServiceError } from "./vercel";
 
 const API = "https://api.inngest.com/v2";
+const GQL = "https://api.inngest.com/gql";
 const MAX_RUN_PAGES = 30;
 
 export type InngestStats = {
   monthStart: Date;
-  runs: number;
+  runs: number | null;
   steps: number | null;
   total: number;
   capped: boolean;
-  source: "insights" | "runs-api";
+  /** "billing" matches the Inngest billing page; the others are per-environment estimates. */
+  source: "billing" | "insights" | "runs-api";
 };
 
 type ApiErrorBody = { errors?: { code?: string; message?: string }[] };
@@ -89,16 +91,70 @@ async function runsApiCount(key: string, from: Date, until: Date): Promise<{ cou
   return { count, capped: true };
 }
 
+type UsageSeries = { data?: { time: string; value: number | null }[] }[] | null;
+type UsageResponse = {
+  data?: { executions?: UsageSeries; runs?: UsageSeries; steps?: UsageSeries } | null;
+  errors?: { message?: string; extensions?: { code?: string } }[];
+};
+
+const USAGE_QUERY = `
+  query MonthlyUsage($month: Int!, $year: Int!) {
+    executions: executionTimeSeries(timeOptions: { month: $month, year: $year }) { data { time value } }
+    runs: runCountTimeSeries(timeOptions: { month: $month, year: $year }) { data { time value } }
+    steps: billableStepTimeSeries(timeOptions: { month: $month, year: $year }) { data { time value } }
+  }
+`;
+
+function sumSeries(series: UsageSeries | undefined): number | null {
+  if (!series?.length) return null;
+  let total = 0;
+  for (const s of series) for (const point of s.data ?? []) total += point.value ?? 0;
+  return Math.round(total);
+}
+
+/** Account-wide billable usage — the same series the Inngest billing page charts. */
+async function billingUsage(key: string, monthStart: Date) {
+  const res = await fetch(GQL, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      query: USAGE_QUERY,
+      variables: { month: monthStart.getUTCMonth() + 1, year: monthStart.getUTCFullYear() },
+    }),
+    cache: "no-store",
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!res.ok) throw new ServiceError(`Inngest usage API error (HTTP ${res.status}).`, res.status);
+  const body = (await res.json()) as UsageResponse;
+  const runs = sumSeries(body.data?.runs);
+  const steps = sumSeries(body.data?.steps);
+  const executions = sumSeries(body.data?.executions);
+  const total = executions ?? (runs !== null || steps !== null ? (runs ?? 0) + (steps ?? 0) : null);
+  if (total === null) {
+    const unauthenticated = body.errors?.some((e) => e.extensions?.code === "UNAUTHENTICATED");
+    throw new ServiceError(
+      body.errors?.[0]?.message || "Inngest usage data unavailable.",
+      unauthenticated ? 401 : undefined,
+    );
+  }
+  return { runs, steps, total };
+}
+
 export function startOfUtcMonth(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 }
 
 /**
- * Executions = function runs + step attempts in the current calendar month (UTC).
- * Uses Inngest Insights for exact counts and falls back to paging the runs API.
+ * Executions this calendar month (UTC) = function runs + steps.
+ * Prefers Inngest's account-wide billing usage; if the key can't read it, falls back to
+ * Insights / the runs API, which only cover the key's environment and plan retention.
  */
 export async function getInngestStats(key: string, now = new Date()): Promise<InngestStats> {
   const monthStart = startOfUtcMonth(now);
+  try {
+    const usage = await billingUsage(key, monthStart);
+    return { monthStart, ...usage, capped: false, source: "billing" };
+  } catch {}
   try {
     const [runs, steps] = await Promise.all([
       insightsCount(key, "runs", monthStart),

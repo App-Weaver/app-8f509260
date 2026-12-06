@@ -116,10 +116,20 @@ export async function InngestCard({ apiKey }: { apiKey: string | null }) {
       <div className="stat-label">{label}</div>
       <div className="stat-value">{nf.format(stats.total)}{stats.capped ? "+" : ""}</div>
       <div className="stat-foot">
-        {stats.steps !== null
-          ? `${nf.format(stats.runs)} function runs + ${nf.format(stats.steps)} step executions · ${month} (UTC)`
-          : `Function runs · ${month} (UTC)`}
+        {[
+          stats.runs !== null ? `${nf.format(stats.runs)} runs` : null,
+          stats.steps !== null ? `${nf.format(stats.steps)} steps` : null,
+        ]
+          .filter(Boolean)
+          .join(" + ") || "Runs + steps"}
+        {` · ${month} (UTC)`}
       </div>
+      {stats.source !== "billing" && (
+        <div className="stat-foot" style={{ marginTop: 4 }}>
+          Estimate: this key can&apos;t read billing usage, so this counts only its environment
+          {stats.source === "runs-api" ? " (runs only)" : ""} within your plan&apos;s history retention.
+        </div>
+      )}
     </div>
   );
 }

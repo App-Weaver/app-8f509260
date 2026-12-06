@@ -4,7 +4,7 @@ A Next.js (App Router) app that shows, for the signed-in user:
 
 - the number of **Vercel deployments** created in the last 24 hours,
 - the **state of the latest Vercel deployment** (queued, building, deployed, failed, canceled),
-- the number of **Inngest executions** in the current calendar month (UTC): function runs plus step executions, from Inngest Insights. If Insights is unavailable, it counts function runs from the runs API instead.
+- the number of **Inngest executions** in the current calendar month (UTC): function runs plus steps, read from the same account-wide usage series as the Inngest billing page. If the key cannot read billing usage, the app shows a per-environment estimate from Inngest Insights or the runs API and labels it as an estimate.
 
 Users sign up or sign in with email/password or "Continue with Google" through Neon Auth. Each user's Vercel token and Inngest API key are encrypted (AES-256-GCM) and stored in the app's Neon Postgres database. They are only read on the server.
 
